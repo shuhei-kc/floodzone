@@ -7,6 +7,7 @@ import { BridgeProcess, isGroupAlive } from "../../src/bridge-process.js";
 import { parseArgs } from "../../src/cli.js";
 import { acquireLock, LockError } from "../../src/lock.js";
 import { FileLogger, formatTimestamp } from "../../src/logger.js";
+import { formatSessionStamp, isStartupSlow } from "../../src/supervisor.js";
 import { waitFor } from "../helpers/net.js";
 
 let dir: string;
@@ -238,5 +239,31 @@ describe("BridgeProcess", () => {
       }),
     ).rejects.toThrow();
     fs.closeSync(logFd);
+  });
+});
+
+describe("supervisor helpers", () => {
+  it("session stamps are UTC whatever the local time zone is", () => {
+    const saved = process.env.TZ;
+    try {
+      for (const tz of ["Asia/Tokyo", "America/New_York", "UTC"]) {
+        process.env.TZ = tz;
+        expect(formatSessionStamp(Date.UTC(2026, 11, 17, 23, 5, 9)), tz).toBe("20261217-230509");
+      }
+    } finally {
+      if (saved === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = saved;
+      }
+    }
+  });
+
+  it("warns about engine start-up only above half of minLeadSeconds", () => {
+    expect(isStartupSlow(200, 10)).toBe(false);
+    expect(isStartupSlow(5_000, 10)).toBe(false);
+    expect(isStartupSlow(5_001, 10)).toBe(true);
+    expect(isStartupSlow(29_000, 60)).toBe(false);
+    expect(isStartupSlow(31_000, 60)).toBe(true);
   });
 });

@@ -194,9 +194,7 @@ export class Supervisor {
 
   private nextSessionId(): string {
     this.sessionCounter += 1;
-    const d = new Date(this.clock.now());
-    const p = (n: number) => String(n).padStart(2, "0");
-    const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+    const stamp = formatSessionStamp(this.clock.now());
     return `${stamp}-${String(this.sessionCounter).padStart(4, "0")}`;
   }
 
@@ -250,10 +248,9 @@ export class Supervisor {
     const backoff = this.backoff[outcome.server];
 
     if (outcome.engineStartupMs !== null) {
-      const lead = config.floodgate.minLeadSeconds * 1000;
-      if (this.enabled.floodgate && outcome.engineStartupMs + 15_000 > lead) {
+      if (this.enabled.floodgate && isStartupSlow(outcome.engineStartupMs, config.floodgate.minLeadSeconds)) {
         logger.warn(
-          `${tag} engine start-up took ${(outcome.engineStartupMs / 1000).toFixed(1)}s, close to floodgate.minLeadSeconds (${config.floodgate.minLeadSeconds}s); consider raising it`,
+          `${tag} engine start-up took ${(outcome.engineStartupMs / 1000).toFixed(1)}s, more than half of floodgate.minLeadSeconds (${config.floodgate.minLeadSeconds}s); consider raising it`,
         );
       }
     }
@@ -368,4 +365,16 @@ export class Supervisor {
       // The directory does not exist yet.
     }
   }
+}
+
+/** Session IDs and session-log names use UTC, so they sort correctly whatever the local zone does. */
+export function formatSessionStamp(wallMs: number): string {
+  const d = new Date(wallMs);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
+}
+
+/** True when the engine needed more than half of the lead time floodgate sessions are given. */
+export function isStartupSlow(engineStartupMs: number, minLeadSeconds: number): boolean {
+  return engineStartupMs > (minLeadSeconds * 1000) / 2;
 }
