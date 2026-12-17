@@ -12,7 +12,7 @@ import path from "node:path";
 import { BridgeProcess } from "./bridge-process.js";
 import type { Clock } from "./clock.js";
 import { buildBridgeConfig, type Config, type ServerName } from "./config.js";
-import type { GameInfo, Phase } from "./csa-observer.js";
+import type { GameInfo, Phase, SideTime } from "./csa-observer.js";
 import type { Logger } from "./logger.js";
 import { Relay, type CloseCause } from "./relay.js";
 
@@ -137,6 +137,10 @@ export function startSession(options: SessionOptions): SessionHandle {
         const g = relay.gameInfo;
         logger.info(
           `${tag} game started: ${g.nameBlack ?? "?"} vs ${g.nameWhite ?? "?"}, we are ${g.yourTurn === "-" ? "white" : "black"}, id ${g.gameId ?? "?"}`,
+        );
+        // For the supervised first run: compare this with the first "go" in the session log.
+        logger.info(
+          `${tag} time as announced by the server: black ${describeTime(g.black)}, white ${describeTime(g.white)}, ${g.positionMoves} move(s) in the starting position`,
         );
         break;
       }
@@ -398,4 +402,10 @@ export function startSession(options: SessionOptions): SessionHandle {
       bridge?.signalGroup("SIGKILL");
     },
   };
+}
+
+function describeTime(t: SideTime): string {
+  const unit = t.timeUnit ?? "1sec";
+  const part = (label: string, value: number | null) => `${label} ${value === null ? "-" : value}`;
+  return `${part("total", t.totalTime)} ${part("byoyomi", t.byoyomi)} ${part("increment", t.increment)} (unit ${unit})`;
 }
