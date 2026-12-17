@@ -1,0 +1,9 @@
+node_modules/
+dist/
+logs/
+records/
+*.log
+.DS_Store
+# Local configuration may contain a trip (password).
+/floodzone.yaml
+/config.yaml
