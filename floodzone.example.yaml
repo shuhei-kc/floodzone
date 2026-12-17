@@ -1,0 +1,69 @@
+# floodzone の設定例。
+# このファイルを config.yaml などにコピーして編集してください（config.yaml は .gitignore 済みです）。
+# 未知のキーや範囲外の値があると、起動時にエラーで止まります。
+# 確認: floodzone validate config.yaml
+
+engine:
+  name: MyEngine
+  # USI エンジンの実行ファイル。相対パスはこのファイルのあるディレクトリから解決します。
+  path: /path/to/engine
+  # エンジンに送る setoption。usi-csa-bridge と同じ形式です。
+  # USI_Ponder を true にしないと、相手の手番で先読みしません。
+  options:
+    USI_Hash: { type: spin, value: 1024 }
+    USI_Ponder: { type: check, value: true }
+    Threads: { type: spin, value: 4 }
+  enableEarlyPonder: false
+  # エンジンの起動（usi から readyok まで）に許す秒数。
+  engineTimeoutSeconds: 180
+
+floodgate:
+  enabled: true
+  host: wdoor.c.u-tokyo.ac.jp
+  port: 4081
+  id: MyEngine
+  gameName: floodgate-300-10F
+  # trip（パスワード）。空なら "LOGIN <id> <gameName>" でログインします。
+  # 設定ファイルに書きたくない場合は、trip の代わりに tripEnv: FLOODGATE_TRIP と書くと
+  # 環境変数から読みます。
+  trip: ""
+  protocolVersion: v121_floodgate
+  # 対局が一斉に始まる時刻（毎時の分）。
+  slotMinutes: [0, 30]
+  # 次の開始時刻までこの分数以内なら floodgate に接続します。
+  # 大きくすると floodgate を優先します。
+  joinWithinMinutes: 5
+  # 開始時刻までこの秒数を切っていたら、その回は見送ります（エンジンの起動が間に合わないため）。
+  minLeadSeconds: 60
+  # 開始時刻からこの秒数たっても対局が付かなければ、離れて判定しなおします。
+  # 0 にすると floodgate からは離れません。
+  matchGraceSeconds: 180
+
+shogizone:
+  enabled: true
+  host: shogizone.com
+  port: 4081
+  id: MyEngine
+  gameName: hayazashi-300-2F
+  trip: ""
+  protocolVersion: v121_floodgate
+  # ロビーで待っている間に floodgate の開始時刻が近づいたら、離れて floodgate へ移ります。
+  leaveLobbyForFloodgate: true
+
+csa:
+  tcpKeepaliveInitialDelaySeconds: 10
+  # 無通信時に空行を送る間隔（秒）。CSA プロトコルの規定で 30 秒以上です。false で無効。
+  blankLinePing: { initialDelay: 40, interval: 40 }
+  # Game_Summary の時間設定を読めない対局を、開始前に断ります。通常は true のままにしてください。
+  summaryGuard: true
+
+record:
+  save: true
+  # 棋譜の保存先。この下の floodgate/ と shogizone/ に分けて保存します。
+  dir: records
+  format: .csa
+  fileNameTemplate: "{datetime}{_title}{_sente}{_gote}"
+  enableComment: true
+
+# ログの保存先。floodzone.log、games.jsonl、sessions/（対局ごとのブリッジのログ）ができます。
+logDir: logs
