@@ -180,7 +180,7 @@ type Decision =
 ## 5. セッションの流れ（SessionRunner）
 
 1. リレーを `127.0.0.1:0` で listen します。最初の 1 本だけをブリッジの接続として扱い、それ以降の接続は即座に破棄します。listen はセッションが終わるまで続けます（ポートを他のプロセスに取られないようにするため）。
-2. ブリッジ用の設定 JSON を生成します（0600）。
+2. ブリッジ用の設定 JSON を `<logDir>/run/<セッション ID>/conf/bridge.json` に生成します（ディレクトリ 0700、ファイル 0600）。セッションが終わると、このディレクトリごと削除します。ブリッジの作業ディレクトリは `<logDir>/run/<セッション ID>` です。
    - `server.host = 127.0.0.1`、`server.port = <リレーのポート>`（設定ファイルに書く。`--port` は使わない）
    - `server.id` と `server.password = "<gameName>,<trip>"`（trip が空なら `<gameName>`）。`--password` は使わない
    - `repeat: 1`、`autoRelogin: false`、`restartPlayerEveryGame: false`
@@ -198,13 +198,14 @@ type Decision =
    - ブリッジが自分で終了するのを待ちます。終局・ログイン失敗・切断のどの場合も、ブリッジは通常 1 秒以内に終了します。
    - リレーが閉じてから `exitGraceSeconds`（既定 10 秒）たってもブリッジが残っていれば、プロセスグループに SIGTERM、5 秒後に SIGKILL を送ります。
    - `REJECT:` を観測した場合は、ブリッジの 10 秒後の再接続を待たず、`cut()` してからブリッジを止めます。
+   - **セッションを途中で終わらせる経路は 1 つだけです。** まず `relay.cut()` を呼び、true が返ったときだけブリッジのプロセスグループに SIGTERM を送ります。false のときは何もしません（ログに残します）。リレーが中継中で安全でないときにブリッジを止めることはありません。唯一の例外は、利用者が明示的に求めた強制終了（対局中の 3 回目の SIGINT）です。
 7. `SessionOutcome` を返します: `played`（結果付き）/ `withdrawn`（離脱）/ `guardRejected` / `rejected` / `connectFailed` / `loginFailed` / `bridgeFailed` / `disconnected`。判定は observer のフェーズとリレーの終了原因から行い、ブリッジの終了コードは参考情報としてだけ記録します。
 
 ### 5.1 ブリッジとエンジンが消えたことの確認（S5）
 
 1. ブリッジのプロセスの `exit` を待つ。
-2. `process.kill(-pgid, 0)` が `ESRCH` になるまで確認する（グループにプロセスが残っていない）。
-3. 残っていれば、グループに SIGKILL を送って再度確認する。
+2. `process.kill(-pgid, 0)` が `ESRCH` になるまで確認する（グループにプロセスが残っていない）。Linux では、回収待ちのゾンビだけが残っている場合も「残っていない」と判断します（`/proc/<pid>/stat` で確認）。ゾンビは動いておらず、親がいなくなった後に init が回収しない環境では消えないためです。
+3. 残っていれば、グループに SIGTERM を送り、`killGraceSeconds`（既定 5 秒）後に SIGKILL を送って再度確認する。
 4. それでも消えなければ、新しいセッションを起動せずに floodzone を止める（エンジンが 2 つ動くと時間切れの原因になるため）。
 5. `ESRCH` を確認した後は、そのグループには二度とシグナルを送らない（pgid の再利用による誤爆を防ぐ）。
 
@@ -239,14 +240,18 @@ loop:
   d = decide(now)
   対象がバックオフ中なら、バックオフが明けるか判定が変わるまで 1 秒刻みで待つ
   outcome = runSession(d)
-  バックオフを更新（失敗が続くと 10s→20s→…→最大 300s。LOGIN 成功でリセット）
+  バックオフを更新（接続失敗・ログイン失敗・ブリッジの起動失敗・対局前の切断が続くと
+                    10s→20s→…→最大 300s。対局・離脱・REJECT は失敗に数えない）
   対局結果を logs/games.jsonl に追記し、コンソールに 1 行で表示
 ```
 
 - **停止:** SIGINT / SIGTERM / SIGHUP の 1 回目は「終了予約」です。待機中なら `cut()` で離脱して終了し、対局中なら終局を待ってから終了します。対局中の 2 回目の SIGINT は警告を出すだけで、3 回目で強制終了します（対局中なら負けになると警告します）。
 - **端末:** `process.stdout` / `process.stderr` のエラー（EPIPE / EIO）は握りつぶします。端末が閉じても対局は続きます。
 - **systemd:** 既定の `KillMode=control-group` は、停止時にブリッジとエンジンへ直接 SIGTERM を送り、対局を落とします。ユニットには `KillMode=mixed` と十分に長い `TimeoutStopSec` を指定します（README に例を載せます）。
-- **二重起動の防止:** `logDir` にロックファイルを置きます。同じアカウントで 2 つ動くと、対局中の接続を互いに切る可能性があるためです。
+- **二重起動の防止:** `<logDir>/floodzone.lock` に PID を書きます。同じアカウントで 2 つ動くと、対局中の接続を互いに切る可能性があるためです。残っていたロックは、書かれている PID への `kill(pid, 0)` が `ESRCH` になるときだけ引き継ぎます（`EPERM` や読めない内容のときは起動しません）。
+- **内部エラー:** `uncaughtException` と `unhandledRejection` では即座に終了せず、ログに記録して終了を予約します。対局中なら終局まで続け、その後に終了コード 70 で終了します。
+- **リスナーの例外:** リレーのイベントを受ける側（セッション、ログ）で例外が起きても、リレーのデータ処理には伝わりません（リレーが捕まえて、非同期に投げなおします）。
+- **コンソール出力:** ログのファイルは非同期のストリームに書きます。コンソール（標準エラー出力）には 1 行ずつ非同期に書き、端末が詰まって行がたまったら捨てます（上限 1000 行）。`console.*` と同期書き込みは、起動時と終了時以外では使いません（テストで確認しています）。
 - **時計:** スロットの判定は壁時計（`Date.now()`）で行い、長い `setTimeout` には頼らず 1 秒程度の間隔で見直します。テスト用に `Clock` を注入できるようにします。
 - **ログの保持:** セッションごとのログは直近 200 件を残して削除します（ディスクが埋まると、対局中のブリッジのログ書き込みが失敗するため）。
 - **ガードが発動したサーバー:** その実行中は無効にします。両方とも無効になったら終了します。
@@ -300,6 +305,30 @@ record:
   enableComment: true
 
 logDir: logs
+
+# 内部のタイミング。通常は変更しません（E2E テストが短い値を使います）。
+advanced:
+  tickSeconds: 1                   # 判定とタイムアウトを見直す間隔
+  connectTimeoutSeconds: 20        # サーバーへの接続
+  loginTimeoutSeconds: 30          # LOGIN の応答
+  bridgeConnectExtraSeconds: 30    # engineTimeoutSeconds に足して、ブリッジの接続を待つ
+  exitGraceSeconds: 10             # リレーが閉じてからブリッジの終了を待つ
+  killGraceSeconds: 5              # SIGTERM から SIGKILL まで
+  summaryTimeoutSeconds: 60        # Game_Summary が完結しないときに断るまで
+  backoffInitialSeconds: 10
+  backoffMaxSeconds: 300
+  keepSessionLogs: 200
+```
+
+ファイルの配置:
+
+```
+<logDir>/floodzone.log            floodzone のログ
+<logDir>/floodzone.lock           二重起動防止
+<logDir>/games.jsonl              対局ごとに 1 行
+<logDir>/sessions/<ID>-<server>.log   ブリッジのログ（CSA と USI の全行）
+<logDir>/run/<ID>/                実行中のセッションの作業ディレクトリ（終了時に削除）
+<record.dir>/<server>/            棋譜
 ```
 
 - 検証は厳密に行います（未知のキーはエラー、型・範囲チェック、エンジンの実行ファイルの存在確認、id や password に空白がないか、`blankLinePing` が 30 秒以上か）。
@@ -315,7 +344,8 @@ floodzone validate <config>   設定を検証して終了（trip は伏せて表
 
 - `--only`: 片方のサーバーだけを使います。初回の動作確認用です。
 - `--once`: 対局を 1 局行ったセッションの後で終了します。
-- `floodzone plan <config>`（各時刻の振り分け結果を表示）は、時間が残れば追加します。
+- `floodzone plan <config>`（各時刻の振り分け結果を表示）は未実装です（§12）。
+- 終了コード: 0 = 正常終了、1 = 設定・起動のエラー、強制終了、プロセスが残って続行できない場合、70 = 内部エラー。
 
 ## 10. テスト計画
 
@@ -334,6 +364,7 @@ floodzone validate <config>   設定を検証して終了（trip は伏せて表
   - ガードが発動したサーバーが無効になること。
   - SIGTERM 1 回目で終局を待ってから終了すること。
   - 時刻はテスト用の Clock（オフセット）で操作します。
+  - 加えて、ビルドしたコマンドを別プロセスとして起動し、実際のシグナル（SIGTERM / SIGHUP / SIGINT）、ロック、終了コード、trip がログ・棋譜・コマンドライン引数のどこにも現れないことを確認します。
 
 ## 11. 実装方針
 
@@ -347,3 +378,4 @@ floodzone validate <config>   設定を検証して終了（trip は伏せて表
 - リレーを別プロセスに分離し、supervisor の障害や停止が対局中の接続に波及しないようにする。
 - ShogiZone のロビーから離脱するときに `LOGOUT` を送るオプション。
 - Windows 対応。
+- `floodzone plan <config>`（各時刻の振り分け結果を表示）。
