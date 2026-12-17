@@ -32,6 +32,8 @@ export type RelayOptions = {
   cutDrainMs?: number;
   /** How long a socket may linger after its peer side has closed. */
   lingerMs?: number;
+  /** A Game_Summary withheld for longer than this is refused. */
+  summaryTimeoutMs?: number;
 };
 
 export type RelayState =
@@ -72,6 +74,7 @@ export interface RelayEvents {
 
 const DEFAULT_CUT_DRAIN_MS = 2_000;
 const DEFAULT_LINGER_MS = 2_000;
+const DEFAULT_SUMMARY_TIMEOUT_MS = 60_000;
 
 export class Relay extends EventEmitter<RelayEvents> {
   private readonly observer: CsaObserver;
@@ -89,6 +92,7 @@ export class Relay extends EventEmitter<RelayEvents> {
   private closedEmitted = false;
   private raceReported = false;
   private lingerStarted = false;
+  private holdTimer: NodeJS.Timeout | null = null;
   private timers = new Set<NodeJS.Timeout>();
   private _bytesUp = 0;
   private _bytesDown = 0;
@@ -217,11 +221,11 @@ export class Relay extends EventEmitter<RelayEvents> {
     this.downstream = socket;
     this._state = "CONNECTING";
     socket.setNoDelay(true);
-    socket.on("error", (e) => this.emit("socketError", "downstream", e));
+    socket.on("error", (e) => this.safeEmit("socketError", "downstream", e));
     socket.on("data", (chunk) => this.onDownstreamData(chunk));
     socket.on("end", () => this.onDownstreamEnd());
     socket.on("close", () => this.onDownstreamClose());
-    this.emit("downstream");
+    this.safeEmit("downstream");
     this.connectUpstream();
   }
 
@@ -230,11 +234,12 @@ export class Relay extends EventEmitter<RelayEvents> {
       host: this.options.upstreamHost,
       port: this.options.upstreamPort,
       allowHalfOpen: true,
+      noDelay: true,
+      keepAlive: true,
+      keepAliveInitialDelay: this.options.keepAliveInitialDelayMs,
     });
     this.upstream = upstream;
-    upstream.setNoDelay(true);
-    upstream.setKeepAlive(true, this.options.keepAliveInitialDelayMs);
-    upstream.on("error", (e) => this.emit("socketError", "upstream", e));
+    upstream.on("error", (e) => this.safeEmit("socketError", "upstream", e));
     upstream.on("data", (chunk) => this.onUpstreamData(chunk));
     upstream.on("end", () => this.onUpstreamEnd());
     upstream.on("close", () => this.onUpstreamClose());
@@ -258,7 +263,7 @@ export class Relay extends EventEmitter<RelayEvents> {
       if (this.downstreamEnded) {
         upstream.end();
       }
-      this.emit("upstream");
+      this.safeEmit("upstream");
     });
   }
 
@@ -305,7 +310,7 @@ export class Relay extends EventEmitter<RelayEvents> {
     if (this._state === "CUT") {
       if (!this.raceReported && chunk.includes("Game_Summary")) {
         this.raceReported = true;
-        this.emit("cutRace");
+        this.safeEmit("cutRace");
       }
       return;
     }
@@ -320,7 +325,7 @@ export class Relay extends EventEmitter<RelayEvents> {
         this.observer.feed(chunk);
       } catch (e) {
         this.observer.markUnknown();
-        this.emit("observerError", e);
+        this.safeEmit("observerError", e);
       }
     } else {
       // No game can be running: nothing is lost by looking first, and it lets
@@ -342,12 +347,12 @@ export class Relay extends EventEmitter<RelayEvents> {
           forward = [chunk];
         }
         this.observer.markUnknown();
-        this.emit("observerError", e);
+        this.safeEmit("observerError", e);
       }
       if (reject !== null) {
         this.doCut("guard");
         this.emitTransitions(before);
-        this.emit("guardRejected", reject);
+        this.safeEmit("guardRejected", reject);
         return;
       }
       if (forward.length === 1) {
@@ -356,13 +361,40 @@ export class Relay extends EventEmitter<RelayEvents> {
         this.writeDown(Buffer.concat(forward));
       }
     }
+    this.updateHoldTimer();
     this.emitTransitions(before);
+  }
+
+  /**
+   * While a summary is withheld the bridge sees nothing, so a server that
+   * never finishes it would leave the session stuck. Refuse it after a while;
+   * the bridge has not seen END Game_Summary, so cutting is safe.
+   */
+  private updateHoldTimer(): void {
+    if (!this.observer.holding) {
+      if (this.holdTimer !== null) {
+        this.cancel(this.holdTimer);
+        this.holdTimer = null;
+      }
+      return;
+    }
+    if (this.holdTimer !== null) {
+      return;
+    }
+    const ms = this.options.summaryTimeoutMs ?? DEFAULT_SUMMARY_TIMEOUT_MS;
+    this.holdTimer = this.after(ms, () => {
+      this.holdTimer = null;
+      if (this._state === "RELAYING" && this.observer.holding) {
+        this.doCut("guard");
+        this.safeEmit("guardRejected", `Game_Summary was not completed within ${ms} ms`);
+      }
+    });
   }
 
   private emitTransitions(from: Phase): void {
     let previous = from;
     for (const phase of this.observer.takeTransitions()) {
-      this.emit("phase", phase, previous);
+      this.safeEmit("phase", phase, previous);
       previous = phase;
     }
   }
@@ -440,7 +472,23 @@ export class Relay extends EventEmitter<RelayEvents> {
       clearTimeout(timer);
     }
     this.timers.clear();
-    this.emit("closed", this.closeCause ?? "downstream-closed");
+    this.safeEmit("closed", this.closeCause ?? "downstream-closed");
+  }
+
+  /**
+   * Emits synchronously (the order of events matters) but never lets a
+   * listener's exception unwind through a socket handler: that could leave a
+   * live game connection half-processed. The exception is re-thrown from a
+   * microtask, where the process-wide handler deals with it.
+   */
+  private safeEmit<K extends keyof RelayEvents>(event: K, ...args: RelayEvents[K]): void {
+    try {
+      (this.emit as (event: K, ...args: RelayEvents[K]) => boolean).call(this, event, ...args);
+    } catch (e) {
+      queueMicrotask(() => {
+        throw e;
+      });
+    }
   }
 
   private after(ms: number, fn: () => void): NodeJS.Timeout {

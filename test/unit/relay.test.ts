@@ -180,6 +180,47 @@ describe("forwarding", () => {
   });
 });
 
+describe("listeners", () => {
+  it("a throwing listener does not disturb the game; the error surfaces outside the socket code", async () => {
+    const s = await setup();
+    const surfaced: unknown[] = [];
+    const onUncaught = (e: unknown) => surfaced.push(e);
+    // vitest installs its own handlers; take over for the duration of the test.
+    const saved = process.listeners("uncaughtException");
+    process.removeAllListeners("uncaughtException");
+    process.on("uncaughtException", onUncaught);
+    try {
+      s.relay.on("phase", (phase) => {
+        throw new Error(`listener failed on ${phase}`);
+      });
+      const down =
+        "LOGIN:me OK\n" + summaryText() + `START:${GAME_ID}\n+7776FU,T1\n-3334FU,T1\n#RESIGN\n#WIN\n`;
+      const up = `AGREE ${GAME_ID}\n+7776FU\n%TORYO\n`;
+      await Promise.all([
+        writeInPieces(s.upstream, Buffer.from(down), 30),
+        writeInPieces(s.client, Buffer.from(up), 30),
+      ]);
+      await waitFor(() => s.client.bytes.length === down.length, "all bytes at the client");
+      await waitFor(() => s.upstream.bytes.length === LOGIN.length + up.length, "all bytes at the server");
+      expect(s.client.text).toBe(down);
+      expect(s.upstream.text).toBe(LOGIN + up);
+      expect(s.relay.phase).toBe("GAME_OVER");
+      await waitFor(() => surfaced.length === 4, "listener errors to surface");
+      expect(surfaced.map((e) => (e as Error).message)).toEqual([
+        "listener failed on WAITING",
+        "listener failed on OFFERED",
+        "listener failed on PLAYING",
+        "listener failed on GAME_OVER",
+      ]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+      for (const listener of saved) {
+        process.on("uncaughtException", listener);
+      }
+    }
+  });
+});
+
 describe("closing by a peer", () => {
   it("passes the bridge's FIN to the server and still delivers what the server sends after it", async () => {
     const s = await setup({}, true);
@@ -408,6 +449,33 @@ describe("summary guard", () => {
     expect("BEGIN Game_Summary".startsWith(afterLogin)).toBe(true);
     expect(s.client.text).not.toContain("END Game_Summary");
     expect(s.upstream.text).toBe(LOGIN);
+  });
+
+  it("refuses a summary that is never completed", async () => {
+    const s = await setup({ summaryTimeoutMs: 150 });
+    await toWaiting(s);
+    const summary = summaryText();
+    s.upstream.write(summary.slice(0, summary.length - 20));
+    await waitFor(() => s.relay.phase === "OFFERED", "OFFERED");
+    expect(s.relay.cut()).toBe(false); // Not by the gate: only the guard may act here.
+    await waitFor(() => s.guardRejected.length === 1, "the guard to time out");
+    expect(s.guardRejected[0]).toMatch(/not completed/);
+    await waitFor(() => s.client.closed, "the client to be closed");
+    s.upstream.socket.end();
+    await waitFor(() => s.closed.length === 1, "relay closed");
+    expect(s.closed).toEqual(["guard"]);
+    expect(s.client.text).toBe("LOGIN:me OK\n");
+  });
+
+  it("does not time out a summary that completes in time", async () => {
+    const s = await setup({ summaryTimeoutMs: 150 });
+    await toWaiting(s);
+    s.upstream.write(summaryText());
+    await waitFor(() => s.client.text.endsWith("END Game_Summary\n"), "summary at the client");
+    await sleep(300);
+    expect(s.guardRejected).toEqual([]);
+    expect(s.relay.state).toBe("RELAYING");
+    expect(s.client.closed).toBe(false);
   });
 
   it("lets the same summary through when the guard is disabled", async () => {
