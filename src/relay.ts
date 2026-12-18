@@ -143,6 +143,15 @@ export class Relay extends EventEmitter<RelayEvents> {
   }
 
   /**
+   * True while the bridge's socket is open in both directions: the bridge is
+   * connected and may still be playing. False before it connects and once it
+   * has sent FIN or its socket has closed.
+   */
+  get bridgeAttached(): boolean {
+    return this.downstream !== null && !this.downstreamEnded && !this.downstreamClosed;
+  }
+
+  /**
    * True when closing the connection cannot affect a game:
    * - the bridge has not connected, or the server connection is not up yet
    *   (nothing has been exchanged), or

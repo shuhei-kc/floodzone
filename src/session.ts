@@ -290,8 +290,14 @@ export function startSession(options: SessionOptions): SessionHandle {
         logFd: logFile.fd,
       });
       logger.debug(`${tag} bridge started (pid ${bridge.pid}), log: ${sessionLogPath}`);
-      // A first look early on, in case the engine never becomes ready.
-      earlyTrack = setTimeout(trackProcesses, EARLY_TRACK_MS);
+      // A first look early on, in case the engine never becomes ready. Not
+      // needed once the bridge has connected: that already took a look, and a
+      // game may be about to start.
+      earlyTrack = setTimeout(() => {
+        if (bridgeConnectedAt === null) {
+          trackProcesses();
+        }
+      }, EARLY_TRACK_MS);
       if (forced) {
         bridge.signalGroup("SIGKILL");
       }
@@ -342,9 +348,25 @@ export function startSession(options: SessionOptions): SessionHandle {
         while (relayClosedAt === null && clock.mono() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
+        // On Windows the process that exited is the launcher, not the bridge.
+        // If the bridge is still connected, it may still be playing, and
+        // confirmGone below would kill it. Wait until it lets go of the
+        // connection, or until the cut() gate agrees that no game is left;
+        // only a forced shutdown skips this.
+        let warned = false;
+        while (relayClosedAt === null && relay.bridgeAttached && !forced && !relay.cut()) {
+          if (!warned) {
+            warned = true;
+            logger.error(
+              `${tag} the process floodzone started has exited but the bridge is still connected; waiting for the game to end before cleaning up`,
+            );
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
       }
-      // From here the session is over: the relay is closed or cut, or the
-      // bridge process itself has exited.
+      // From here the session is over: the relay is closed or cut, the
+      // operator forced the shutdown, or the bridge process itself has exited
+      // with no game left on the connection.
       leftoverProcesses = !(await running.confirmGone({ killGraceMs: advanced.killGraceSeconds * 1000 }));
       if (leftoverProcesses) {
         logger.error(`${tag} processes of this session are still running and could not be stopped`);

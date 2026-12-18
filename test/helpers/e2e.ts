@@ -74,6 +74,8 @@ export type WorldOptions = {
     advanced?: Record<string, unknown>;
   };
   supervisor?: Partial<Pick<SupervisorOptions, "only" | "once">>;
+  /** Started in place of the patched bridge (which createWorld still prepares). */
+  bridgeScript?: string;
   onOutcome?: (outcome: SessionOutcome, world: World) => void;
 };
 
@@ -133,7 +135,7 @@ export async function createWorld(options: WorldOptions): Promise<World> {
     config,
     logger,
     clock,
-    bridgeScript: bridge.scriptPath,
+    bridgeScript: options.bridgeScript ?? bridge.scriptPath,
     ...options.supervisor,
     onOutcome: (outcome) => {
       outcomes.push(outcome);

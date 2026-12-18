@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { summaryText } from "../helpers/csa.js";
+import { prepareBridge } from "../../src/bridge-patch.js";
 import { createWorld, MIN, SLOT, type World } from "../helpers/e2e.js";
 import { sleep, waitFor } from "../helpers/net.js";
 
@@ -11,9 +13,13 @@ let world: World | null = null;
 afterEach(async () => {
   delete process.env.MOCK_ENGINE_MODE;
   delete process.env.MOCK_ENGINE_LOG;
+  delete process.env.FRAGILE_LAUNCHER_BRIDGE;
+  delete process.env.FRAGILE_LAUNCHER_PIDFILE;
   await world?.cleanup();
   world = null;
 });
+
+const FRAGILE_LAUNCHER = fileURLToPath(new URL("../fixtures/fragile-launcher.mjs", import.meta.url));
 
 const kinds = (w: World) => w.outcomes.map((o) => `${o.server}:${o.kind}`);
 
@@ -209,6 +215,47 @@ describe("never interrupting a game", () => {
     expect(world.outcomes[0]!.detail).toMatch(/forced/);
     expect(world.logger.text()).toMatch(/FORCED shutdown/);
   });
+
+  // On Windows the process floodzone starts is a launcher, and the bridge is
+  // its child. Simulated here with a launcher that can be killed on its own;
+  // on Windows itself the bridge would die with it (job object), so skip there.
+  it.skipIf(process.platform === "win32")(
+    "when the launcher dies but the bridge is still playing, waits for the game instead of killing the bridge",
+    async () => {
+      process.env.MOCK_ENGINE_MODE = "move";
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "floodzone-launcher-"));
+      const pidFile = path.join(tmp, "launcher.pid");
+      process.env.FRAGILE_LAUNCHER_BRIDGE = prepareBridge().scriptPath;
+      process.env.FRAGILE_LAUNCHER_PIDFILE = pidFile;
+      try {
+        world = await createWorld({
+          startAt: SLOT - 20 * MIN,
+          shogizone: { matchAfterMs: 50 },
+          bridgeScript: FRAGILE_LAUNCHER,
+          supervisor: { once: true },
+        });
+        const done = world.start();
+        const conn = await world.shogizone.connection();
+        await waitFor(() => conn.lines.some((l) => l.startsWith("+7776FU")), "our first move");
+        process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL");
+        const w = world;
+        // The session gives the connection 5 seconds to close after the
+        // launcher exits; well past that, the game must still be on.
+        await sleep(6_500);
+        expect(conn.closed).toBe(false);
+        expect(w.logger.text()).toMatch(/bridge is still connected; waiting for the game to end/);
+        expect(w.supervisor.currentSession?.inGame()).toBe(true);
+        conn.finish("#TIME_UP", "#WIN");
+        expect(await done).toBe(0);
+        expect(kinds(w)).toEqual(["shogizone:played"]);
+        expect(w.outcomes[0]!.game).toMatchObject({ result: "WIN", endReason: "#TIME_UP" });
+        expect(w.outcomes[0]!.leftoverProcesses).toBe(false);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 
   it("on a stop request while waiting, leaves at once", async () => {
     world = await createWorld({
