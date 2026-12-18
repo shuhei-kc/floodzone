@@ -12,7 +12,13 @@ import { Supervisor, type SupervisorOptions } from "../../src/supervisor.js";
 import { MockCsaServer, type MockServerOptions } from "./mock-csa-server.js";
 import { waitFor } from "./net.js";
 
-export const MOCK_ENGINE = fileURLToPath(new URL("../fixtures/mock-engine.mjs", import.meta.url));
+// Windows cannot run a script by its first line; the bridge starts a .cmd through cmd.exe.
+export const MOCK_ENGINE = fileURLToPath(
+  new URL(
+    process.platform === "win32" ? "../fixtures/mock-engine.cmd" : "../fixtures/mock-engine.mjs",
+    import.meta.url,
+  ),
+);
 
 export const MIN = 60_000;
 /** 2026-12-18 09:30:00 JST, a floodgate slot. */

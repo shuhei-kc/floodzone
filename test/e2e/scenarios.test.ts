@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { summaryText } from "../helpers/csa.js";
@@ -41,7 +42,7 @@ describe("choosing the server", () => {
   });
 
   it("starts each engine only after the previous one is gone", async () => {
-    const engineLog = path.join(fs.mkdtempSync("/tmp/floodzone-engine-"), "engine.log");
+    const engineLog = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "floodzone-engine-")), "engine.log");
     process.env.MOCK_ENGINE_LOG = engineLog;
     world = await createWorld({
       startAt: SLOT - 20 * MIN,

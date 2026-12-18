@@ -32,7 +32,8 @@ export type SupervisorOptions = {
   onOutcome?: (outcome: SessionOutcome) => void;
 };
 
-export type StopSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
+/** SIGBREAK is Ctrl-Break on Windows; it is treated like SIGTERM. */
+export type StopSignal = "SIGINT" | "SIGTERM" | "SIGHUP" | "SIGBREAK";
 
 type Backoff = { failures: number; untilMono: number };
 
@@ -108,7 +109,7 @@ export class Supervisor {
   /**
    * Signal policy. The first signal of any kind requests a stop. During a
    * game, a second SIGINT only warns and a third one forces the shutdown,
-   * losing the game. SIGTERM and SIGHUP never force anything.
+   * losing the game. SIGTERM, SIGHUP and SIGBREAK never force anything.
    */
   handleSignal(signal: StopSignal): void {
     const first = this.stopReason === null;

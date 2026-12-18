@@ -21,6 +21,21 @@ function isProcessGone(pid: number): boolean {
   }
 }
 
+/** The pid of the running floodzone that holds the lock, or null when there is none. */
+export function lockHolder(lockPath: string): number | null {
+  let owner: string;
+  try {
+    owner = fs.readFileSync(lockPath, "utf8").trim();
+  } catch {
+    return null;
+  }
+  const pid = /^[0-9]+$/.test(owner) ? Number(owner) : Number.NaN;
+  if (!Number.isInteger(pid) || pid <= 0 || isProcessGone(pid)) {
+    return null;
+  }
+  return pid;
+}
+
 /**
  * Creates the lock file and returns a function that removes it.
  * An existing lock is taken over only when its owner provably no longer exists.

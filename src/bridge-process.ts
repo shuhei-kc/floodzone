@@ -6,11 +6,46 @@
  * or the engine; and the whole group, engine included, can be signalled at
  * once when a session has to be cleaned up.
  *
+ * Windows has neither of these, so the same two goals are reached differently
+ * there (see WINDOWS_LAUNCHER and win-process.ts): the bridge gets a hidden
+ * console of its own, and the processes of the session are tracked through the
+ * process table.
+ *
  * This class does not decide *whether* the bridge may be stopped. The session
  * does, and only after the relay's cut() gate has agreed.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
+import { isPidFree, listProcesses, ProcessTree } from "./win-process.js";
+
+const isWindows = process.platform === "win32";
+
+/**
+ * Windows: what `detached` starts instead of the bridge itself.
+ *
+ * A detached process has no console. If the bridge were that process, Windows
+ * would open a new, visible console window for the engine of every game, and
+ * closing that window would kill the engine. If the bridge were not detached,
+ * it would share floodzone's console and Ctrl-C there would reach the bridge
+ * and the engine directly.
+ *
+ * So this launcher is the detached process. It starts the bridge with
+ * `windowsHide`, which gives the bridge a new console whose window is hidden;
+ * the engine inherits that console. Nobody can type Ctrl-C into it or close
+ * it. The launcher then only waits and passes the exit code on.
+ */
+export const WINDOWS_LAUNCHER = [
+  'const { spawn } = require("node:child_process");',
+  'const child = spawn(process.execPath, process.argv.slice(1), { stdio: "inherit", windowsHide: true });',
+  'child.on("error", () => process.exit(1));',
+  'child.on("exit", (code) => process.exit(code === null ? 1 : code));',
+].join(" ");
+
+function taskkillPath(): string {
+  const root = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
+  return path.join(root, "System32", "taskkill.exe");
+}
 
 export type BridgeSpawnOptions = {
   /** The patched bundle. */
@@ -84,9 +119,12 @@ export class BridgeProcess {
   private exit: BridgeExit | null = null;
   /** Set once the group was seen empty. It is never signalled again after that. */
   private confirmedGone = false;
+  /** Windows: the processes of this session, as far as they were seen. */
+  private readonly tree: ProcessTree | null;
 
   private constructor(child: ChildProcess, pid: number) {
     this.pid = pid;
+    this.tree = isWindows ? new ProcessTree(pid) : null;
     this.exited = new Promise((resolve) => {
       child.once("exit", (code, signal) => {
         this.exit = { code, signal };
@@ -111,7 +149,8 @@ export class BridgeProcess {
       args.push("--save-record");
     }
     return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, args, {
+      const command = isWindows ? ["-e", WINDOWS_LAUNCHER, "--", ...args] : args;
+      const child = spawn(process.execPath, command, {
         cwd: options.cwd,
         detached: true,
         // The bridge writes straight into the log file. A pipe would make it
@@ -141,10 +180,95 @@ export class BridgeProcess {
     return this.exit;
   }
 
+  /**
+   * Windows: looks at the process table and remembers which processes belong
+   * to this session. A process that is started and orphaned between two calls
+   * is not seen, so the session calls this once the engine is up.
+   * Resolves to false when the table could not be read. Never rejects.
+   */
+  async track(): Promise<boolean> {
+    if (this.tree === null || this.confirmedGone) {
+      return true;
+    }
+    const table = await listProcesses();
+    if (table === null) {
+      return false;
+    }
+    this.tree.update(table, this.exit === null);
+    return true;
+  }
+
+  /** True while the bridge or anything it started is still running. */
+  async hasLiveProcesses(): Promise<boolean> {
+    if (this.confirmedGone) {
+      return false;
+    }
+    if (this.tree === null) {
+      return this.exit === null || (await isGroupAlive(this.pid));
+    }
+    if (this.exit === null) {
+      return true;
+    }
+    // A pid that no process has needs no further proof.
+    if (this.tree.pids().every((pid) => pid === this.pid || isPidFree(pid))) {
+      return false;
+    }
+    // Some pid is in use: by one of ours, or by a stranger that got the number.
+    const table = await listProcesses();
+    if (table === null) {
+      return true;
+    }
+    this.tree.update(table, false);
+    return this.tree.alive(table).length > 0;
+  }
+
+  /**
+   * Windows: ends every process of the session. There is no polite signal on
+   * Windows; both SIGTERM and SIGKILL end up here.
+   */
+  private async killTreeWindows(): Promise<void> {
+    const tree = this.tree;
+    if (tree === null) {
+      return;
+    }
+    if (this.exit === null) {
+      // The launcher is running, so the tree can be walked from it.
+      await new Promise<void>((resolve) => {
+        try {
+          execFile(
+            taskkillPath(),
+            ["/PID", String(this.pid), "/T", "/F"],
+            { windowsHide: true, timeout: 15_000 },
+            () => resolve(),
+          );
+        } catch {
+          resolve();
+        }
+      });
+    }
+    // Whatever is left: only processes proven to be ours by pid and creation time.
+    const table = await listProcesses();
+    if (table === null || this.confirmedGone) {
+      return;
+    }
+    tree.update(table, this.exit === null);
+    for (const entry of tree.alive(table)) {
+      try {
+        process.kill(entry.pid, "SIGKILL");
+      } catch {
+        // Gone meanwhile.
+      }
+    }
+  }
+
   /** Signals the bridge and everything it started. False when nothing was signalled. */
   signalGroup(signal: NodeJS.Signals): boolean {
     if (this.confirmedGone) {
       return false;
+    }
+    if (isWindows) {
+      void this.killTreeWindows();
+      return true;
     }
     try {
       process.kill(-this.pid, signal);
@@ -169,7 +293,7 @@ export class BridgeProcess {
     const waitGone = async (ms: number): Promise<boolean> => {
       const deadline = performance.now() + ms;
       for (;;) {
-        if (this.exit !== null && !(await isGroupAlive(this.pid))) {
+        if (!(await this.hasLiveProcesses())) {
           return true;
         }
         if (performance.now() >= deadline) {
@@ -181,7 +305,9 @@ export class BridgeProcess {
     if (this.confirmedGone) {
       return true;
     }
-    let gone = await waitGone(0);
+    // A kill on Windows is always the hard kind, so what is still shutting
+    // down gets the grace period to finish by itself first.
+    let gone = await waitGone(isWindows ? options.killGraceMs : 0);
     if (!gone) {
       this.signalGroup("SIGTERM");
       gone = await waitGone(options.killGraceMs);

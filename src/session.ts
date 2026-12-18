@@ -80,6 +80,9 @@ export type SessionHandle = {
 
 type EarlyEnd = { kind: SessionOutcome["kind"]; detail: string };
 
+/** Windows: when to take the first look at the processes of a session. */
+const EARLY_TRACK_MS = 1500;
+
 export function startSession(options: SessionOptions): SessionHandle {
   const { sessionId, server, config, logger, clock } = options;
   const advanced = config.advanced;
@@ -113,6 +116,8 @@ export function startSession(options: SessionOptions): SessionHandle {
     logger.info(
       `${tag} engine ready after ${((bridgeConnectedAt - spawnedAt) / 1000).toFixed(1)}s; connecting to ${serverConfig.host}:${serverConfig.port}`,
     );
+    // The engine is up: everything this session started exists now.
+    trackProcesses();
   });
   relay.on("upstream", () => {
     upstreamConnectedAt = clock.mono();
@@ -180,6 +185,26 @@ export function startSession(options: SessionOptions): SessionHandle {
     logger.debug(`${tag} relay closed (${cause})`);
   });
 
+  let trackWarned = false;
+  /**
+   * Windows: note which processes belong to this session, so that an engine
+   * left behind can be found after the bridge is gone. Does nothing elsewhere.
+   */
+  function trackProcesses(): void {
+    const running = bridge;
+    if (running === null) {
+      return;
+    }
+    void running.track().then((ok) => {
+      if (!ok && !trackWarned) {
+        trackWarned = true;
+        logger.warn(
+          `${tag} cannot read the process table; an engine left behind by this session would go unnoticed`,
+        );
+      }
+    });
+  }
+
   /**
    * The only way to end a live session early. Returns false, having changed
    * nothing, unless the relay agrees that no game can be affected.
@@ -238,6 +263,7 @@ export function startSession(options: SessionOptions): SessionHandle {
     let leftoverProcesses = false;
     let startError: string | null = null;
     let timer: NodeJS.Timeout | null = null;
+    let earlyTrack: NodeJS.Timeout | null = null;
 
     try {
       await fs.promises.mkdir(sessionLogDir, { recursive: true });
@@ -264,6 +290,8 @@ export function startSession(options: SessionOptions): SessionHandle {
         logFd: logFile.fd,
       });
       logger.debug(`${tag} bridge started (pid ${bridge.pid}), log: ${sessionLogPath}`);
+      // A first look early on, in case the engine never becomes ready.
+      earlyTrack = setTimeout(trackProcesses, EARLY_TRACK_MS);
       if (forced) {
         bridge.signalGroup("SIGKILL");
       }
@@ -302,6 +330,9 @@ export function startSession(options: SessionOptions): SessionHandle {
       }
       clearInterval(timer);
       timer = null;
+      if (earlyTrack !== null) {
+        clearTimeout(earlyTrack);
+      }
 
       if (relay.state === "IDLE") {
         relay.cut(); // The bridge exited without ever connecting.

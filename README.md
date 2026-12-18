@@ -12,7 +12,7 @@ USI エンジン 1 つを、[floodgate](http://wdoor.c.u-tokyo.ac.jp/shogi/flood
 
 ## 必要なもの
 
-- Linux または macOS（Windows では起動時にエラーで止まります）
+- Linux、macOS または Windows（Windows での使い方は下の「Windows で動かす」）
 - Node.js 22 以上
 - USI エンジン
 
@@ -36,8 +36,12 @@ node dist/cli.js validate config.yaml
 node dist/cli.js run config.yaml                    # 対局を続ける
 node dist/cli.js run config.yaml --only shogizone   # 片方のサーバーだけを使う
 node dist/cli.js run config.yaml --once             # 1 局指したら終了する
+node dist/cli.js start config.yaml                  # run と同じことを、端末なしで裏で行う
+node dist/cli.js stop config.yaml                   # 動いている floodzone を、いまの対局が終わったら終了させる
 node dist/cli.js validate config.yaml               # 設定を検証して表示する（trip は伏せます）
 ```
+
+`start` は `--only` と `--once` も受け付けます。設定の誤りはその場で表示し、裏では起動しません。
 
 `npm link` すると `floodzone` コマンドとして使えます。
 
@@ -61,13 +65,29 @@ node dist/cli.js validate config.yaml               # 設定を検証して表�
 
 | 操作 | 動作 |
 | --- | --- |
-| Ctrl-C（SIGINT）、SIGTERM、SIGHUP の 1 回目 | 終了を予約します。対局中なら終局まで指してから終了します。待機中ならすぐに終了します。 |
+| `floodzone stop <config>`、Ctrl-C（SIGINT）、SIGTERM、SIGHUP の 1 回目 | 終了を予約します。対局中なら終局まで指してから終了します。待機中ならすぐに終了します。 |
 | 対局中の Ctrl-C 2 回目 | 警告を表示するだけです。 |
 | 対局中の Ctrl-C 3 回目 | 強制終了します。**その対局は負けになります。** |
 
 SIGTERM と SIGHUP は、何回送っても強制終了にはなりません。端末を閉じても対局は続きます。
 
 `kill -9` で floodzone だけを止めると、対局中のサーバーとの接続も切れます（リレーが floodzone のプロセスの中にあるため）。止めるときは上の方法を使ってください。
+
+### Windows で動かす
+
+Windows では `start` で起動し、`stop` で止めます。
+
+```bat
+node dist\cli.js start config.yaml
+node dist\cli.js stop config.yaml
+```
+
+- `start` で起動した floodzone は端末を持ちません。ブリッジとエンジンは、見えないコンソールの中で動きます。窓は出ないので、窓を閉じたり Ctrl-C を押したりして対局を落とすことがありません。
+- 様子は `logs\floodzone.log` で見ます（例: `Get-Content logs\floodzone.log -Wait -Tail 30`）。
+- `run` を端末で直接動かすこともできます。Ctrl-C は Linux と同じ扱いで、ブリッジとエンジンには届きません。ただし **その端末を閉じると floodzone が終了し、対局中なら負けになります**（Windows は、閉じられた端末のプロセスを数秒で終了させます）。
+- Windows にはほかのプロセスへ SIGTERM を送る手段がありません。タスクマネージャーや `taskkill` で floodzone を終了させると、対局中の接続も切れます。止めるときは `stop` を使ってください。
+- サインアウト、シャットダウン、スリープでも対局は切れます。
+- エンジンに `.bat` / `.cmd` を指定できます（`cmd.exe /c` で起動されます）。
 
 ## 設定
 
@@ -151,6 +171,7 @@ ShogiZone については、ロビーで待機中に接続を切ること（floo
 | `logs/sessions/<日時>-<連番>-<サーバー>.log` | usi-csa-bridge のログ。CSA と USI の全行が入ります。直近 200 件を残して削除します。ファイル名の日時は UTC です。 |
 | `logs/run/` | 実行中のセッションの作業ディレクトリ。終了時に空になります。 |
 | `logs/floodzone.lock` | 二重起動を防ぐためのロック。 |
+| `logs/floodzone.stop` | `floodzone stop` が作る終了の依頼。floodzone が見つけると消します。 |
 | `records/floodgate/`、`records/shogizone/` | 棋譜。 |
 
 同じ `logDir` で 2 つ目の floodzone は起動できません。同じアカウントで 2 つ動かすと、対局中の接続を互いに切ってしまうためです。異常終了でロックが残った場合、そのプロセスがもう存在しなければ、次の起動時に自動で引き継ぎます。
@@ -186,7 +207,8 @@ WantedBy=multi-user.target
 ## 制限と注意
 
 - 実際の floodgate と ShogiZone では未確認です（上の「初回の確認」）。ShogiZone のプロトコルについての前提（ポート 4081、`LOGIN <id> <gameName>,<trip>`、ロビーで待機する方式、`hayazashi-300-2F`）は、ShogiMultiAgent の実装を読んで得たものです。
-- Linux と macOS だけに対応しています。
+- Windows では、プロセスグループの代わりにプロセスの一覧（PowerShell の `Get-CimInstance Win32_Process`）で、セッションが起動したプロセスを追います。セッションごとに 1〜2 回、PowerShell を短時間起動します。一覧を読めない環境では、ブリッジが消えた後に残ったエンジンを見つけられません（ログに警告が出ます）。
+- Windows では、trip を書いたブリッジ用の一時ファイル（`logs/run/…/conf/bridge.json`）の権限を絞れません。フォルダーのアクセス権をそのまま引き継ぎます。
 - 対局中にネットワークが切れた場合、再接続はしません（CSA プロトコルに再開の手段がないため）。その対局はサーバーの判定に従い、floodzone は次のセッションに進みます。
 - エンジンが対局中に落ちた場合の動作は usi-csa-bridge に従います。floodzone はセッションの終了を待って、次のセッションを新しいエンジンで始めます。
 - エンジンは 1 局ごとに起動しなおします。起動（`isready` の完了）に時間がかかるエンジンでは、`floodgate.minLeadSeconds` をその時間より十分長くしてください。起動時間が `minLeadSeconds` の半分を超えると警告が出ます。

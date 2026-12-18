@@ -13,7 +13,8 @@
   },
   "os": [
     "linux",
-    "darwin"
+    "darwin",
+    "win32"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

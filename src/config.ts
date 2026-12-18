@@ -273,6 +273,7 @@ function parseServer(
   defaults: { host: string; gameName: string },
   env: NodeJS.ProcessEnv,
   problems: string[],
+  allowMissingTripEnv: boolean,
 ): ServerConfig {
   const enabled = section.boolean("enabled", true);
   const host = section.string("host", defaults.host);
@@ -291,7 +292,7 @@ function parseServer(
     }
     const fromEnv = env[tripEnv];
     if (fromEnv === undefined || fromEnv === "") {
-      if (enabled) {
+      if (enabled && !allowMissingTripEnv) {
         problems.push(`${name}.tripEnv: environment variable ${tripEnv} is not set`);
       }
     } else {
@@ -326,6 +327,8 @@ export type ParseOptions = {
   env?: NodeJS.ProcessEnv;
   /** Skip the check that the engine file exists (for `validate` on another machine and for tests). */
   skipEngineCheck?: boolean;
+  /** Accept a tripEnv whose variable is not set (for commands that never log in). */
+  allowMissingTripEnv?: boolean;
 };
 
 /** Validates an already parsed document. Throws ConfigError listing every problem. */
@@ -369,6 +372,7 @@ export function parseConfig(document: unknown, options: ParseOptions): Config {
     { host: "wdoor.c.u-tokyo.ac.jp", gameName: "floodgate-300-10F" },
     env,
     problems,
+    options.allowMissingTripEnv === true,
   );
   const slotMinutesRaw = fgSection.raw_("slotMinutes");
   let slotMinutes = [0, 30];
@@ -399,6 +403,7 @@ export function parseConfig(document: unknown, options: ParseOptions): Config {
     { host: "shogizone.com", gameName: "hayazashi-300-2F" },
     env,
     problems,
+    options.allowMissingTripEnv === true,
   );
   const shogizone: ShogizoneConfig = {
     ...szServer,

@@ -3,12 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BridgeProcess, isGroupAlive } from "../../src/bridge-process.js";
+import { BridgeProcess } from "../../src/bridge-process.js";
 import { parseArgs } from "../../src/cli.js";
 import { acquireLock, LockError } from "../../src/lock.js";
 import { FileLogger, formatTimestamp } from "../../src/logger.js";
 import { formatSessionStamp, isStartupSlow } from "../../src/supervisor.js";
 import { waitFor } from "../helpers/net.js";
+
+const isWindows = process.platform === "win32";
 
 let dir: string;
 
@@ -121,7 +123,8 @@ describe("FileLogger", () => {
     expect(fs.readFileSync(consolePath, "utf8").trim().split("\n").length).toBe(3);
   });
 
-  it("does not block or grow without bound when the console is stuck", async () => {
+  // Node on Windows gives a pipe no file descriptor, so this cannot be set up there.
+  it.skipIf(isWindows)("does not block or grow without bound when the console is stuck", async () => {
     // A pipe nobody reads fills up after 64 KiB; writes to it then never complete.
     const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
       stdio: ["pipe", "ignore", "ignore"],
@@ -199,20 +202,36 @@ describe("BridgeProcess", () => {
   });
 
   it("removes an engine that outlives the bridge and ignores SIGTERM", async () => {
+    // The engine writes its own pid. On Windows it is started through cmd.exe,
+    // as a real engine given as .bat is: a direct child of the bridge would
+    // die with the bridge there, the child of cmd.exe does not.
+    const engineScript = path.join(dir, "fake-engine.cjs");
+    fs.writeFileSync(
+      engineScript,
+      `require("node:fs").writeFileSync(${JSON.stringify(path.join(dir, "engine.pid"))}, String(process.pid));
+       process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`,
+    );
+    const engineCommand = isWindows ? ["cmd.exe", "/c", "node", engineScript] : [process.execPath, engineScript];
+    // On Windows the engine is found through the process table, which has to
+    // be read while the bridge is still there; the session does the same.
     const { bridge, logFd, pidFile } = await startFake(`
       const { spawn } = require("node:child_process");
-      const engine = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
-      require("node:fs").writeFileSync(PIDFILE, String(engine.pid));
-      setTimeout(() => process.exit(0), 200);
+      const command = ${JSON.stringify(engineCommand)};
+      spawn(command[0], command.slice(1), { stdio: "ignore" });
+      setTimeout(() => process.exit(0), ${isWindows ? 4000 : 200});
     `);
+    await waitFor(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8") !== "", "the engine to start");
+    if (isWindows) {
+      expect(await bridge.track()).toBe(true);
+    }
     await bridge.exited;
     fs.closeSync(logFd);
     const enginePid = Number(fs.readFileSync(pidFile, "utf8"));
-    expect(await isGroupAlive(bridge.pid)).toBe(true);
+    expect(await bridge.hasLiveProcesses()).toBe(true);
     const started = performance.now();
     expect(await bridge.confirmGone({ killGraceMs: 300 })).toBe(true);
     expect(performance.now() - started).toBeGreaterThanOrEqual(250); // SIGTERM was tried first.
-    expect(await isGroupAlive(bridge.pid)).toBe(false);
+    expect(await bridge.hasLiveProcesses()).toBe(false);
     expect(() => process.kill(enginePid, 0)).toSatisfy((probe: () => void) => {
       try {
         probe();

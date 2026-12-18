@@ -124,8 +124,8 @@ describe("parseConfig", () => {
     expect(config.floodgate.slotMinutes).toEqual([0, 30]);
     expect(config.floodgate.matchGraceSeconds).toBe(0);
     expect(config.csa.blankLinePing).toBeNull();
-    expect(config.record.dir).toBe("/var/records");
-    expect(config.logDir).toBe("/var/log/floodzone");
+    expect(config.record.dir).toBe(path.resolve("/var/records"));
+    expect(config.logDir).toBe(path.resolve("/var/log/floodzone"));
     expect(config.shogizone.enabled).toBe(false);
   });
 
