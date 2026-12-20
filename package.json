@@ -2,7 +2,7 @@
   "name": "floodzone",
   "version": "0.1.0",
   "description": "Runs one USI engine on floodgate and ShogiZone, choosing the server after every game.",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "private": true,
   "bin": {
