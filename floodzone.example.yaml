@@ -2,12 +2,15 @@
 # このファイルを config.yaml などにコピーして編集してください（config.yaml は .gitignore 済みです）。
 # 未知のキーや範囲外の値があると、起動時にエラーで止まります。
 # 確認: floodzone validate config.yaml
+# 各項目の説明は README.md の「設定」、全体の設計は docs/DESIGN.md の 8 節にあります。
+# https://github.com/shuhei-kc/floodzone#設定
 
 engine:
   name: MyEngine
   # USI エンジンの実行ファイル。相対パスはこのファイルのあるディレクトリから解決します。
   path: /path/to/engine
   # エンジンに送る setoption。usi-csa-bridge と同じ形式です。
+  # https://github.com/sunfish-shogi/shogihome/tree/v1.30.0/src/command/usi-csa-bridge
   # USI_Ponder を true にしないと、相手の手番で先読みしません。
   options:
     USI_Hash: { type: spin, value: 1024 }
@@ -60,6 +63,7 @@ csa:
 record:
   save: true
   # 棋譜の保存先。この下の floodgate/ と shogizone/ に分けて保存します。
+  # 相対パスはこのファイルのあるディレクトリから解決します（logDir も同じ）。
   dir: records
   format: .csa
   fileNameTemplate: "{datetime}{_title}{_sente}{_gote}"

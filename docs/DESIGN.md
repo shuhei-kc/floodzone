@@ -1,6 +1,6 @@
 # floodzone 設計書
 
-floodzone は、1 つの USI エンジンを **floodgate** と **ShogiZone** の 2 つの CSA 対局サーバーに自動で振り分けて連続対局させる CLI ツールです。名前は floodgate + ShogiZone から取っています。
+floodzone は、1 つの [USI](http://shogidokoro2.stars.ne.jp/usi.html) エンジンを **[floodgate](http://wdoor.c.u-tokyo.ac.jp/shogi/floodgate.html)** と **[ShogiZone](https://shogizone.com/)** の 2 つの [CSA プロトコル](http://www2.computer-shogi.org/protocol/tcp_ip_server_121.html)の対局サーバーに自動で振り分けて連続対局させる CLI ツールです。名前は floodgate + ShogiZone から取っています。
 
 - 終局（または起動）した時点で「すぐに floodgate の対局が始まる」なら floodgate に接続して待機します。
 - そうでなければ ShogiZone に接続し、ロビー方式のマッチングで対局します。
@@ -16,13 +16,13 @@ floodzone は、1 つの USI エンジンを **floodgate** と **ShogiZone** の
 | 項目 | floodgate | ShogiZone |
 | --- | --- | --- |
 | ホスト | `wdoor.c.u-tokyo.ac.jp:4081` | `shogizone.com:4081` |
-| ログイン | `LOGIN <name> <game>,<trip>` | 同じ書式（ShogiMultiAgent の実装より） |
+| ログイン | `LOGIN <name> <game>,<trip>` | 同じ書式（[ShogiMultiAgent](https://github.com/yaneurao/ShogiMultiAgent) の実装より） |
 | 既定の対局名 | `floodgate-300-10F` | `hayazashi-300-2F` |
 | マッチング | 毎時 0 分と 30 分に一斉ペアリング | ロビー方式（待機 15 秒） |
 | 開始局面 | 平手（指し手なし） | `Position` に定跡の手順が入ることがある |
 
-- 両サイトとも開発環境のネットワーク制限で直接は確認できていません。スケジュールや対局名は**設定で上書き可能**にし、既定値は上記とします。実サーバーでの確認手順は README に書きます。
-- ベースとする ShogiHome の `usi-csa-bridge` は npm パッケージ（MIT）として公開されており、**1.30.0 に固定**します。
+- 両サイトとも開発環境のネットワーク制限で直接は確認できていません。スケジュールや対局名は**設定で上書き可能**にし、既定値は上記とします。実サーバーでの確認手順は [README の「初回の確認」](../README.md#初回の確認必ず行ってください)にあります。
+- ベースとする [ShogiHome](https://github.com/sunfish-shogi/shogihome) の [`usi-csa-bridge`](https://github.com/sunfish-shogi/shogihome/tree/v1.30.0/src/command/usi-csa-bridge) は [npm パッケージ](https://www.npmjs.com/package/usi-csa-bridge)（MIT）として公開されており、**1.30.0 に固定**します。
   - 1.30.0 では消費時間 `T` の小数（CSA V3 のミリ秒表現）を正しく解釈する修正が入っています。
   - 依存パッケージはキャレット指定なので、`package-lock.json` をコミットし、インストールは `npm ci` で行います。
 
@@ -41,8 +41,8 @@ floodzone は、1 つの USI エンジンを **floodgate** と **ShogiZone** の
 - `uncaughtException` はログに出すだけで動き続けます。シグナルのハンドラはありません。
 - エンジンは同じプロセスグループの子プロセスとして起動されます。エンジンの作業ディレクトリは実行ファイルのあるディレクトリです。
 - CSA の送受信行は自身のログに出力し、パスワードは `*****` に置き換えます。
-- 残り時間の計算は floodgate の方式です。`Position` に指し手が含まれると、その 1 手ごとに消費時間を引き、**加算秒（Increment）を足します**（§2.4）。
-- 時間設定は `BEGIN Time` / `BEGIN Time+` / `BEGIN Time-` ブロックの中でしか読みません。読めなかった場合は黙って「持ち時間 0 秒」として動きます（§2.5）。
+- 残り時間の計算は floodgate の方式です。`Position` に指し手が含まれると、その 1 手ごとに消費時間を引き、**加算秒（Increment）を足します**（[§2.4](#24-ブリッジへの唯一の修正開始局面の指し手と加算秒)）。
+- 時間設定は `BEGIN Time` / `BEGIN Time+` / `BEGIN Time-` ブロックの中でしか読みません。読めなかった場合は黙って「持ち時間 0 秒」として動きます（[§2.5](#25-game_summary-ガード)）。
 
 ## 2. アーキテクチャ
 
@@ -64,7 +64,7 @@ floodzone は、1 つの USI エンジンを **floodgate** と **ShogiZone** の
 
 ### 2.1 対局は ShogiHome の実績あるコードに任せる
 
-対局そのもの（USI ⇔ CSA の変換、時間管理、ponder、棋譜保存）は `usi-csa-bridge` が子プロセスとして行います。floodzone は対局ロジックを持ちません。ブリッジへの変更は §2.4 の 1 か所だけです。
+対局そのもの（USI ⇔ CSA の変換、時間管理、ponder、棋譜保存）は `usi-csa-bridge` が子プロセスとして行います。floodzone は対局ロジックを持ちません。ブリッジへの変更は [§2.4](#24-ブリッジへの唯一の修正開始局面の指し手と加算秒) の 1 か所だけです。
 
 ### 2.2 透過リレーで状態を正確に知る
 
@@ -83,7 +83,7 @@ floodzone はブリッジと本物のサーバーの間に**ローカル TCP リ
 
 ### 2.4 ブリッジへの唯一の修正（開始局面の指し手と加算秒）
 
-ShogiZone は `Position` に定跡の手順を入れて対局を始めることがあり、その場合も両者の時計は `Total_Time` から始まります（ShogiMultiAgent の仕様より）。無修正のブリッジは `Position` 内の 1 手ごとに加算秒を足すため、エンジンに実際より多い残り時間を伝えます。
+ShogiZone は `Position` に定跡の手順を入れて対局を始めることがあり、その場合も両者の時計は `Total_Time` から始まります（[ShogiMultiAgent の仕様](https://github.com/yaneurao/ShogiMultiAgent/blob/main/spec/protocol.md)より）。無修正のブリッジは `Position` 内の 1 手ごとに加算秒を足すため、エンジンに実際より多い残り時間を伝えます。
 
 実測（`Total_Time:300`、`Increment:2`、開始局面に 4 手、消費時間 0）:
 
@@ -97,7 +97,7 @@ ShogiZone は `Position` に定跡の手順を入れて対局を始めること�
 - 修正内容: `Position` 内の指し手は、消費時間を引くだけで加算秒を足さない。
 - この値は、ShogiZone の方式（消費時間が 0 なら同じ値）と CSA 標準の方式（1 手につき加算秒ぶん少ない）のどちらと比べても多くなりません。食い違いがあっても「早く指す」側にしか倒れません。
 - floodgate は通常 `Position` に指し手を入れないので、同じコピーを両方のサーバーに使います。
-- 手順（起動時に 1 回、`src/bridge-patch.ts`）:
+- 手順（起動時に 1 回、[`src/bridge-patch.ts`](../src/bridge-patch.ts)）:
   1. `package.json` のバージョンが 1.30.0 であることを確認する。
   2. 元の `index.js` の SHA-256 が既知の値と一致することを確認する。
   3. 置き換え対象の文字列がちょうど 1 回だけ現れることを確認して置き換える。
@@ -127,11 +127,11 @@ ShogiZone は `Position` に定跡の手順を入れて対局を始めること�
 | **S2** | 生きているセッションをリレーが自分から閉じる経路は 2 つだけ。(1) 関門 `Relay.cut()`。`isSafeToAbort()` が false なら何もせず false を返す。(2) `Game_Summary` ガード。保留中のサマリーをブリッジに渡す前にだけ発動する。ブリッジのプロセスを止める処理は、必ず先に `cut()` が成功していること、またはブリッジのソケットが既に閉じていることを条件にする。 |
 | **S3** | `isSafeToAbort()` が true になるのは次の場合だけ: (a) ブリッジがまだ接続していない、または上流への接続が完了していない、(b) `LOGIN` の応答待ち、(c) ログイン済みで `Game_Summary` の兆候をまだ 1 バイトも観測していない待機中、(d) `LOGIN:incorrect` の後、(e) `REJECT:` の後、(f) 終局結果行（`#WIN` `#LOSE` `#DRAW` `#CENSORED` `#CHUDAN`）を転送した後、(g) 上流ソケットが完全に閉じた後、(h) 既に切断済み。`OFFERED` / `PLAYING` / `UNKNOWN` では常に false。 |
 | **S4** | `Game_Summary` の兆候を観測した後は、そのセッションに対するタイムアウトやスケジュール判定をすべて止める。セッションを終わらせるのはサーバーとブリッジだけ。 |
-| **S5** | 同時に動くセッションは常に 1 つ。前のブリッジとエンジンが消えたことを確認してから次を起動する（手順は §5.1）。エンジンの CPU 競合を防ぐため。 |
+| **S5** | 同時に動くセッションは常に 1 つ。前のブリッジとエンジンが消えたことを確認してから次を起動する（手順は [§5.1](#51-ブリッジとエンジンが消えたことの確認s5)、Windows は [§13.2](#132-セッションのプロセスを追うs5)）。エンジンの CPU 競合を防ぐため。 |
 | **S6** | イベントループを止めない。ログはすべて非同期のファイルストリームに書く。コンソールへの出力は `fs.write` による上限付きキューで行い、詰まったら捨てる（端末の一時停止や止まったパイプでループが止まると、リレーも止まるため）。`src` で `console.*` は使わない。ブリッジの stdout/stderr にはログファイルの fd を直接渡す。 |
 | **S7** | 想定外の例外（`uncaughtException` / `unhandledRejection`）が起きても、対局中ならプロセスを落とさない。ログを出して「この対局が終わったら終了する」と予約し、終局後に終了コード 70 で終了する。対局中でなければ後片付けして終了する。 |
 | **S8** | trip（パスワード）をログやコマンドライン引数に出さない。ブリッジ用の設定ファイルは権限 0600 の一時ディレクトリに作り、セッション終了時に消す。floodzone は CSA の行をログに書かない（ブリッジのログが伏せ字付きで出す）。 |
-| **S9** | シグナルで対局を落とさない。SIGINT / SIGTERM / SIGHUP の 1 回目は終了予約。ブリッジは別のプロセスグループで動かし、端末からの Ctrl-C が直接届かないようにする（§7）。 |
+| **S9** | シグナルで対局を落とさない。SIGINT / SIGTERM / SIGHUP の 1 回目は終了予約。ブリッジは別のプロセスグループで動かし、端末からの Ctrl-C が直接届かないようにする（[§7](#7-supervisor)、Windows は [§13.1](#131-コンソールs9)）。 |
 
 ### 3.1 判定の非対称性
 
@@ -186,14 +186,14 @@ type Decision =
    - `repeat: 1`、`autoRelogin: false`、`restartPlayerEveryGame: false`
    - エンジン設定と棋譜関連の設定はユーザー設定から
 3. ブリッジを起動します: `<process.execPath> <index.floodzone-1.js> <config.json> --record-dir <絶対パス> [--save-record] --engine-timeout <n> --log-level info`
-   - `detached: true` で新しいプロセスグループにします。終了させるときはグループごとシグナルを送ります（エンジンも確実に止めるため）。
+   - `detached: true` で新しいプロセスグループにします。終了させるときはグループごとシグナルを送ります（エンジンも確実に止めるため）。Windows ではランチャーを挟みます（[§13](#13-windows)）。
    - stdout/stderr にはセッションごとのログファイルの fd を直接渡します（S6）。
    - 棋譜を保存しない場合は、設定の `saveRecordFile` を false にし、`--save-record` も付けません。
 4. リレーがブリッジの接続を受けたら、上流（本物のサーバー）に接続します（タイムアウト 20 秒、`setNoDelay(true)`、`setKeepAlive(true, …)`）。接続が完了するまでにブリッジから届いたデータは溜めておき、完了後に送ります。
-5. フェーズを追跡します（§6）。安全なフェーズの間だけ、次のタイムアウトと離脱ポリシーが働きます。経過時間は単調時計で測ります。
+5. フェーズを追跡します（[§6](#6-csaobserver-のフェーズ)）。安全なフェーズの間だけ、次のタイムアウトと離脱ポリシーが働きます。経過時間は単調時計で測ります。
    - ブリッジがリレーに接続してこない: `engineTimeoutSeconds + 30` 秒
    - `LOGIN` の応答がない: 30 秒
-   - 離脱ポリシー（§4 の 2 と 3）
+   - 離脱ポリシー（[§4](#4-振り分けルール-decide純粋関数) の 2 と 3）
 6. 終了します。
    - ブリッジが自分で終了するのを待ちます。終局・ログイン失敗・切断のどの場合も、ブリッジは通常 1 秒以内に終了します。
    - リレーが閉じてから `exitGraceSeconds`（既定 10 秒）たってもブリッジが残っていれば、プロセスグループに SIGTERM、5 秒後に SIGKILL を送ります。
@@ -247,7 +247,7 @@ loop:
 
 - **停止:** SIGINT / SIGTERM / SIGHUP の 1 回目は「終了予約」です。待機中なら `cut()` で離脱して終了し、対局中なら終局を待ってから終了します。対局中の 2 回目の SIGINT は警告を出すだけで、3 回目で強制終了します（対局中なら負けになると警告します）。
 - **端末:** `process.stdout` / `process.stderr` のエラー（EPIPE / EIO）は握りつぶします。端末が閉じても対局は続きます。
-- **systemd:** 既定の `KillMode=control-group` は、停止時にブリッジとエンジンへ直接 SIGTERM を送り、対局を落とします。ユニットには `KillMode=mixed` と十分に長い `TimeoutStopSec` を指定します（README に例を載せます）。
+- **systemd:** 既定の `KillMode=control-group` は、停止時にブリッジとエンジンへ直接 SIGTERM を送り、対局を落とします。ユニットには `KillMode=mixed` と十分に長い `TimeoutStopSec` を指定します（[README に例](../README.md#systemd-で動かす)。`KillMode` は [systemd.kill(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)）。
 - **二重起動の防止:** `<logDir>/floodzone.lock` に PID を書きます。同じアカウントで 2 つ動くと、対局中の接続を互いに切る可能性があるためです。残っていたロックは、書かれている PID への `kill(pid, 0)` が `ESRCH` になるときだけ引き継ぎます（`EPERM` や読めない内容のときは起動しません）。
 - **内部エラー:** `uncaughtException` と `unhandledRejection` では即座に終了せず、ログに記録して終了を予約します。対局中なら終局まで続け、その後に終了コード 70 で終了します。
 - **リスナーの例外:** リレーのイベントを受ける側（セッション、ログ）で例外が起きても、リレーのデータ処理には伝わりません（リレーが捕まえて、非同期に投げなおします）。
@@ -325,8 +325,9 @@ advanced:
 ```
 <logDir>/floodzone.log            floodzone のログ
 <logDir>/floodzone.lock           二重起動防止
+<logDir>/floodzone.stop           floodzone stop による終了の依頼（§9）
 <logDir>/games.jsonl              対局ごとに 1 行
-<logDir>/sessions/<ID>-<server>.log   ブリッジのログ（CSA と USI の全行）
+<logDir>/sessions/<ID>-<server>.log   ブリッジのログ（CSA と USI の全行）。ID は <UTC の日時>-<連番>
 <logDir>/run/<ID>/                実行中のセッションの作業ディレクトリ（終了時に削除）
 <record.dir>/<server>/            棋譜
 ```
@@ -347,10 +348,9 @@ floodzone validate <config>   設定を検証して終了（trip は伏せて表
 
 - `stop` は `<logDir>/floodzone.stop` を作ります。`run` はこのファイルを 1 秒ごとに探し、見つけたら SIGTERM の 1 回目と同じ「終了予約」をして、ファイルを消します。起動時に残っていたファイルは、前の実行あての依頼なので消します。シグナルを送れない環境（Windows、端末のない `start`）のための入口で、強制終了はできません。
 - `start` は設定とブリッジの検証を自分で行い、ロックが取られていないことを確かめてから、`run` を `detached`・標準入出力なしで起動します。ロックファイルに子プロセスの PID が書かれるのを待って戻ります。
-
 - `--only`: 片方のサーバーだけを使います。初回の動作確認用です。
 - `--once`: 対局を 1 局行ったセッションの後で終了します。
-- `floodzone plan <config>`（各時刻の振り分け結果を表示）は未実装です（§12）。
+- `floodzone plan <config>`（各時刻の振り分け結果を表示）は未実装です（[§12](#12-今後の課題)）。
 - 終了コード: 0 = 正常終了、1 = 設定・起動のエラー、強制終了、プロセスが残って続行できない場合、70 = 内部エラー。
 
 ## 10. テスト計画
@@ -370,14 +370,15 @@ floodzone validate <config>   設定を検証して終了（trip は伏せて表
   - ガードが発動したサーバーが無効になること。
   - SIGTERM 1 回目で終局を待ってから終了すること。
   - 時刻はテスト用の Clock（オフセット）で操作します。
+  - Windows のランチャーだけが対局中に終了しても、ブリッジが接続している間は後片付けをせず、対局を最後まで指すこと（ランチャーの代わりを使って全 OS で確認）。
   - 加えて、ビルドしたコマンドを別プロセスとして起動し、実際のシグナル（SIGTERM / SIGHUP / SIGINT）、ロック、終了コード、trip がログ・棋譜・コマンドライン引数のどこにも現れないことを確認します。
 
 ## 11. 実装方針
 
 - TypeScript（strict、ESM、Node.js 22 以上）。ランタイム依存は `usi-csa-bridge@1.30.0`（完全固定）と `yaml` のみ。テストは vitest。
-- **対応 OS は Linux、macOS、Windows です。** Windows はプロセスグループとシグナルの挙動が異なるため、同じ不変条件を別の手段で満たします（§13）。
-- 起動時に、ブリッジのバージョンとハッシュを確認してログに出します（不一致なら起動しません、§2.4）。
-- 役割分担: 設計者が設計とレビュー、実装者が実装を担当し、合意した内容を `docs/REVIEW.md` に記録します。
+- **対応 OS は Linux、macOS、Windows です。** Windows はプロセスグループとシグナルの挙動が異なるため、同じ不変条件を別の手段で満たします（[§13](#13-windows)）。
+- 起動時に、ブリッジのバージョンとハッシュを確認してログに出します（不一致なら起動しません、[§2.4](#24-ブリッジへの唯一の修正開始局面の指し手と加算秒)）。
+- 役割分担: 設計者が設計とレビュー、実装者が実装を担当し、合意した内容を [REVIEW.md](REVIEW.md) に記録します。
 
 ## 12. 今後の課題
 
@@ -395,27 +396,37 @@ Windows の Ctrl-C と「窓を閉じる」は、そのコンソールにつな�
 
 | ブリッジの起動方法 | 結果 |
 | --- | --- |
-| `detached`（コンソールなし）で直接 | エンジン（`cmd.exe /c engine.bat`）のために、対局ごとに新しいコンソールの窓が開く。閉じるとエンジンが落ちる。 |
+| [`detached`](https://nodejs.org/api/child_process.html#optionsdetached)（コンソールなし）で直接 | エンジン（`cmd.exe /c engine.bat`）のために、対局ごとに新しいコンソールの窓が開く。閉じるとエンジンが落ちる。 |
 | `detached` なし | floodzone のコンソールを共有する。そこでの Ctrl-C がブリッジとエンジンに直接届く。 |
 | `detached` のランチャー → `windowsHide` でブリッジ | ブリッジが窓の見えない専用コンソールを持ち、エンジンはそれを引き継ぐ。窓は出ない。 |
 
-3 つ目を使います。ランチャーは `node -e` で渡す 4 文の処理で、ブリッジを起動して終了コードを引き継ぐだけです（`src/bridge-process.ts` の `WINDOWS_LAUNCHER`）。ランチャーは対局の経路（リレー ⇔ ブリッジの TCP、ブリッジ ⇔ エンジンのパイプ）には入りません。floodzone 自身がコンソールを持つ場合も持たない場合も、ブリッジとエンジンのコンソールは別になります。
+3 つ目を使います。ランチャーは `node -e` で渡す 4 文の処理で、ブリッジを起動して終了コードを引き継ぐだけです（[`src/bridge-process.ts`](../src/bridge-process.ts) の `WINDOWS_LAUNCHER`）。ランチャーは対局の経路（リレー ⇔ ブリッジの TCP、ブリッジ ⇔ エンジンのパイプ）には入りません。floodzone 自身がコンソールを持つ場合も持たない場合も、ブリッジとエンジンのコンソールは別になります。
 
-floodzone 自身を端末から切り離すために `start` があります（§9）。`run` を端末で動かした場合、その端末を閉じると Windows が floodzone を終了させ、リレーも止まります。これは防げません。
+floodzone 自身を端末から切り離すために `start` があります（[§9](#9-cli)）。`run` を端末で動かした場合、その端末を閉じると Windows が floodzone を終了させ、リレーも止まります。これは防げません。
 
 ### 13.2 セッションのプロセスを追う（S5）
 
-`process.kill(-pgid, 0)` の代わりに、プロセスの一覧（PowerShell の `Get-CimInstance Win32_Process`）から、ランチャーを根とする木をたどって覚えます（`src/win-process.ts`）。
+`process.kill(-pgid, 0)` の代わりに、プロセスの一覧（PowerShell の `Get-CimInstance Win32_Process`）から、ランチャーを根とする木をたどって覚えます（[`src/win-process.ts`](../src/win-process.ts)）。
 
 - Windows は PID を使い回すので、プロセスは「PID と作成時刻」の組で覚えます。あるプロセスを子と認めるのは、親として覚えているプロセスより後に作られ、かつ親の PID が別のプロセスに使い回されていても、その新しいプロセスより前に作られている場合だけです。
-- 親が終了すると、一覧から子をたどれなくなります。そこで、ブリッジが生きている間に 2 回見ます。起動の 1.5 秒後と、ブリッジがリレーに接続したとき（エンジンの準備ができたとき）です。その後に起動されて親を失ったプロセスは見つけられません。
+- 親が終了すると、一覧から子をたどれなくなります。そこで、ブリッジが生きている間に見ます。ブリッジがリレーに接続したとき（エンジンの準備ができたとき）と、起動の 1.5 秒後（まだ接続していない場合だけ）です。接続した後に 1.5 秒後の確認を省くのは、接続時に見ているうえ、すぐに対局が始まり得るためです。その後に起動されて親を失ったプロセスは見つけられません。
 - 「消えたことの確認」は、覚えた PID がどれも使われていなければ、それで終わりです。使われている PID があれば一覧を読みなおし、作成時刻が一致するものだけを「残っている」と数えます。
 - 終了させる手段は強制終了だけです。ランチャーが生きていれば `taskkill /T /F` で木ごと、その後は覚えているプロセスのうち作成時刻が一致するものだけを終了させます。穏やかな終了の手段がないので、ブリッジが自分で終了した後に残ったプロセスには、先に `killGraceSeconds` だけ待ちます。
-- floodzone が待つのはランチャーの終了で、ブリッジの終了ではありません。ランチャーだけが終了してもブリッジがリレーに接続したままなら、そのブリッジは対局中かもしれません。この場合は、ブリッジが接続を閉じるか、`cut()` の判定が通る（対局がない）まで待ってから後片付けをします（強制終了の 3 回目の Ctrl-C を除く）。下のジョブの仕組みにより通常は起きませんが、S4 を Windows の内部動作に頼らずに守るためです。
-- ブリッジとエンジン（`.bat` の場合は `cmd.exe`）は、Node.js が子プロセスに付けるジョブによって、親が終了すると一緒に終了します。`cmd.exe` から先（スクリプトが起動したエンジン本体）は残り得るので、上の確認が必要です。
+- floodzone が待つのはランチャーの終了で、ブリッジの終了ではありません。ランチャーだけが終了してもブリッジがリレーに接続したままなら、そのブリッジは対局中かもしれません。この場合は、ブリッジが接続を閉じるか、`cut()` の判定が通る（対局がない）まで待ってから後片付けをします（強制終了の 3 回目の Ctrl-C を除く）。下のジョブの仕組みにより通常は起きませんが、S2 を Windows の内部動作に頼らずに守るためです。
+- ブリッジとエンジン（`.bat` の場合は `cmd.exe`）は、Node.js（libuv）が子プロセスに付ける[ジョブ](https://github.com/libuv/libuv/blob/v1.x/src/win/process.c)によって、親が終了すると一緒に終了します。`cmd.exe` から先（スクリプトが起動したエンジン本体）は残り得るので、上の確認が必要です。
 
 ### 13.3 そのほか
 
 - シグナルは SIGINT（Ctrl-C）と SIGBREAK（Ctrl-Break。SIGTERM と同じ扱い）を受けます。ほかのプロセスから穏やかに止める手段は `floodzone stop` だけです。
 - ブリッジ用の一時ファイルの権限（0700 / 0600）は Windows では効きません。
 - テストは、シグナルを別プロセスへ送るもの 3 件と、パイプを詰まらせるもの 1 件を Windows では実行しません。`start` / `stop` のテストは全 OS で実行します。
+
+## 参考資料
+
+- [CSA サーバプロトコル 1.2.1](http://www2.computer-shogi.org/protocol/tcp_ip_server_121.html)（コンピュータ将棋協会）
+- [USI プロトコル](http://shogidokoro2.stars.ne.jp/usi.html)（将棋所）
+- [usi-csa-bridge 1.30.0](https://github.com/sunfish-shogi/shogihome/tree/v1.30.0/src/command/usi-csa-bridge)（[ShogiHome](https://github.com/sunfish-shogi/shogihome) の一部。[npm](https://www.npmjs.com/package/usi-csa-bridge)）
+- [ShogiMultiAgent](https://github.com/yaneurao/ShogiMultiAgent): ShogiZone の接続方式と、[開始局面と持ち時間の扱い](https://github.com/yaneurao/ShogiMultiAgent/blob/main/spec/protocol.md)
+- [floodgate](http://wdoor.c.u-tokyo.ac.jp/shogi/floodgate.html)、[ShogiZone](https://shogizone.com/)
+- Node.js の [`child_process`](https://nodejs.org/api/child_process.html)（`detached`、`windowsHide`）と、Windows で子プロセスをジョブに入れる [libuv の実装](https://github.com/libuv/libuv/blob/v1.x/src/win/process.c)
+- [systemd.kill(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)（`KillMode`）
